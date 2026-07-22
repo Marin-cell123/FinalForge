@@ -2,57 +2,57 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
-from sqlalchemy.future import select
 
-from app.database import AsyncSessionLocal
-from app.models.order import Order  
+from app.services.vault_service import VaultService
 
 logger = logging.getLogger("uvicorn")
 
-class X402PaymentMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        if request.url.path == "/api/pledge/generate_trip_plan" and request.method == "POST":
-            order_id = request.headers.get("X-Order-ID")
-            
-            if not order_id:
-                logger.warning("🛡️ [X402_INTERCEPT] Client attempted to access AI resource with missing 'X-Order-ID' header.")
-                return JSONResponse(
-                    status_code=402,
-                    content={
-                        "detail": "Payment Required. 'X-Order-ID' header missing.", 
-                        "code": "ORDER_ID_MISSING"
-                    }
-                )
-            
-            async with AsyncSessionLocal() as session:
-                result = await session.execute(select(Order).where(Order.id == order_id))
-                order = result.scalar_one_or_none()
-                
-                if not order:
-                    logger.warning(f"🛡️ [X402_INTERCEPT] Client provided an invalid order ID: {order_id}")
-                    return JSONResponse(
-                        status_code=402,
-                        content={
-                            "detail": "Order not found. Please create an order first.", 
-                            "code": "ORDER_NOT_FOUND"
-                        }
-                    )
-                
-                if order.status == "PENDING":
-                    logger.info(f"🛡️ [X402_INTERCEPT] Order {order_id} has not cleared on-chain verification. Access denied.")
-                    return JSONResponse(
-                        status_code=402,
-                        content={
-                            "detail": f"Payment Required. Order {order_id} is unpaid.",
-                            "code": "PAYMENT_REQUIRED",
-                            "order_id": order_id,
-                            "amount": getattr(order, 'amount', 0.5)
-                        }
-                    )
-                
-                if order.status in ["PAID", "COMPLETED"]:
-                    logger.info(f"🔓 [X402_RELEASE] Order {order_id} validation passed. Injecting context state...")
-                    request.state.order_id = order.id
 
-        response = await call_next(request)
-        return response
+class X402PaymentMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app):
+        super().__init__(app)
+        self.vault_service = VaultService()
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path.lower()
+
+        # Whitelisted endpoints that bypass 402 verification
+        EXCLUDED_KEYWORDS = [
+            "/claim-by-agent",
+            "/create", 
+            "/chat", 
+            "/docs", 
+            "/openapi", 
+            "/health", 
+            "/heartbeat", 
+            "/info"
+        ]
+
+        if any(keyword in path for keyword in EXCLUDED_KEYWORDS):
+            return await call_next(request)
+
+        # On-chain X-Will-ID verification for manual claim endpoint
+        if path == "/api/will/claim" and request.method == "POST":
+            will_id = request.headers.get("X-Will-ID")
+            if not will_id:
+                return JSONResponse(
+                    status_code=402, 
+                    content={"detail": "Missing X-Will-ID header", "code": "MISSING_WILL_ID"}
+                )
+
+            try:
+                vault_address = await self.vault_service.get_vault_address(will_id)
+                if not vault_address or vault_address == "0x0000000000000000000000000000000000000000":
+                    return JSONResponse(
+                        status_code=402, 
+                        content={"detail": "Vault not active on-chain", "code": "INACTIVE_VAULT"}
+                    )
+
+                request.state.vault_address = vault_address
+                request.state.will_id = will_id
+                logger.info(f"✅ [X402] Verification passed -> {vault_address}")
+            except Exception as e:
+                logger.error(f"X402 verification failed: {e}")
+                return JSONResponse(status_code=500, content={"detail": f"Chain verification error: {str(e)}"})
+
+        return await call_next(request)

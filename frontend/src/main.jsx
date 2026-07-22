@@ -35,7 +35,7 @@ const connectors = connectorsForWallets(
     },
   ],
   {
-    appName: 'ArcTrip X402 Core',
+    appName: 'FinalForge',
     projectId: 'a2a97a7ae4b8bf71c45f2721fe6c441c', 
   }
 )

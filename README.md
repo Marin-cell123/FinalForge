@@ -1,68 +1,88 @@
-# ArcTrip ✈️
+⚡ FinalForge - Decentralized Legacy Vault & Settlement Agent
+FinalForge is a decentralized legacy inheritance vault and automated settlement system deployed on the Arc Testnet. Through deep integration between smart contracts and the Circle Agent Wallet, the Agent Wallet takes full control of the vault's settlement execution. Once the settlement conditions are met, the beneficiary can execute on-chain silent asset liquidation and inheritance withdrawal with zero wallet signatures or Gas fees required, simply by issuing a command.
 
-ArcTrip is a next-generation asset security recovery and automated payment ecosystem that seamlessly integrates blockchain smart contracts (X402 protocol) with intelligent agents (AI Agents). This project aims to explore the practical applications of the "Agentic Web" within the contexts of tourism, micro-payments, and decentralized wallet backup and rescue scenarios.
+🌟 Key Features
+🛡️ Decentralized Legacy Vaults
 
----
+Supports configuring beneficiary addresses (EVM wallets or agent wallets) and customizable timelock parameters.
 
-## 🚀 Core Features
+Funds are completely locked in independent on-chain vault contracts to ensure inheritance security and asset isolation.
 
-* **X402 Protocol Integration**: Leverages the HTTP 402 (Payment Required) status line to enable automated, on-demand micro-payments executed directly by AI Agents.
-* **X402Factory & Vault**: On-chain smart contract vaults providing users with a decentralized wallet backup and loss recovery mechanism (`X402-RESCUE`).
-* **AI Tour Guide / Assistant**: Built-in intelligent agent services that automatically handle micro-payments on-chain and verify credentials during travel itineraries.
-* **Full-Stack Architecture**:
-  * `backend/`: Python-based Agent services and API routing (integrated with an SQLite database for local state management).
-  * `blockchain/`: Contains Solidity smart contracts, compiled ABIs, and deployment configurations.
-  * `frontend/`: Responsive Web frontend user interface.
+🤖 Zero-Signature Silent Execution
 
----
+Settlement permissions for the factory and vault contracts are managed directly by the Circle Agent Wallet.
 
-## 🛠️ Project Structure
+When the countdown expires or settlement conditions are fulfilled, the beneficiary requires no Web3 wallet signatures or Gas payment. By simply entering a trigger command in the frontend, the Agent Wallet automatically invokes the smart contract to execute silent settlement and transfer assets directly to the beneficiary's wallet.
 
-```text
-ARCTRIP/
-├── backend/            # Backend Python API and Agent logic
-│   ├── app/            # Core application code
-│   └── arctrip.db      # Local SQLite database (ignored, untracked)
-├── blockchain/         # Smart contracts and Web3 interactions
-│   ├── abis/           # Compiled contract ABI files (X402Factory, X402Vault)
-│   └── contracts/      # Solidity source code (X402Factory.sol)
-├── frontend/           # Frontend UI interface
-├── .env                # Environment configuration file (ignored, untracked)
-├── requirements.txt    # Python dependency manifest
-└── README.md           # Project readme file
+📜 Last Will Message
+
+When deploying a vault, a personal message for the beneficiary can be encrypted and stored synchronously in the configuration/backend storage, which is automatically revealed upon successful asset withdrawal.
+
+🔍 Execution Terminal
+
+Features a built-in transaction tracking terminal in the frontend that parses authorization (Approve) transactions and deployment fees in real time during vault creation, significantly lowering the Web3 barrier to entry.
+
+🏗️ Tech Stack
+Frontend
+Core Framework: React 19 + Vite
+
+Web3 Stack: Wagmi, Viem, RainbowKit, Ethers.js (v6)
+
+Styling & UI: Tailwind CSS
+
+Backend & Agent Service
+Framework: Python 3.10+ / FastAPI
+
+Services:
+
+Agent Service: Integrated with Circle Developer Controlled Wallets SDK & Web3.py (manages Agent Wallet key delegation and automated settlement execution)
+
+AI Service: Assists with inheritance interaction and intelligent command parsing
+
+Vault / Payment Services: Handles on-chain vault operations and settlement flows
+
+Blockchain
+Network: Arc Testnet (Chain ID: 5042002)
+
+Gas & Settlement Asset: USDC (6 Decimals)
+
+Factory Contract: 0xebCbA52b42Faa0523142Fa08988c217E4fbCc756
+
+🔄 Settlement Workflow
+Plaintext
 
 
-## 📦 Quick Start
+[Testator] ──(Sign & Approve Vault Creation)──> [Vault Contract]
+                                                       │
+                                            (Timelock Expires / Inactive)
+                                                       │
+                                                       ▼
+[Beneficiary (Issue Command)] ──(Trigger Command)──> [Backend Agent Service] ──(Agent Wallet Signs & Pays Gas)──> [Vault Liquidated & Transferred] ──> [Beneficiary Receives Assets]
+🚀 Quick Start
+1. Frontend Setup
+Bash
 
-1.Clone the Repository
-1.1git clone [https://github.com/wewson/ArcTrip.git](https://github.com/wewson/ArcTrip.git)
-cd ArcTrip
-2.Backend Configuration and Execution
-2.1 pip install -r requirements.txt
-2.2 Configure Environment Variables:
-CIRCLE_WALLET_SET_ID=
-CIRCLE_AGENT_WALLET_ID=
-CIRCLE_API_KEY=TEST_API_KEY:
-CIRCLE_ENTITY_SECRET=
-CIRCLE_AGENT_ADDRESS=
-FACTORY_ADDRESS=
-ARC_TESTNET_RPC=https://rpc.testnet.arc.network
-DEEPSEEK_API_KEY=sk-
-USDC_CONTRACT_ADDRESS=0x3600000000000000000000000000000000000000
-CHAIN_ID=5042002
-2.3
-Start the Backend Service:
-uvicorn app.main:app --reload  
 
-3.Contracts
-The contract source files and corresponding ABIs are located under the blockchain/ directory.
-X402Factory.sol：Used to dynamically deploy and manage user-specific X402Vault security rescue vaults.
-## 🛠️ Tech Stack
-Backend: Python, Pydantic, Web3.py
+# Navigate to frontend directory
+cd frontend
 
-Smart Contracts: Solidity, EVM Compatible
+# Install dependencies
+npm install
 
-Database: SQLite
+# Start development server
+npm run dev
+2. Backend & Agent Service Setup
+Bash
 
-Protocol Standard: HTTP 402 / ARC x402 Micropayments
 
+# Navigate to backend directory
+cd backend
+
+# Install Python dependencies
+pip install -r requirements.txt
+
+# Configure environment variables (Must include Circle Agent Wallet credentials and Arc Testnet RPC)
+cp .env.example .env
+
+# Start FastAPI server
+python main.py

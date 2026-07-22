@@ -12,3 +12,4 @@ tenacity
 web3
 circle-developer-controlled-wallets
 apscheduler
+requests

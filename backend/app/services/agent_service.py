@@ -1,19 +1,22 @@
 import os
 import uuid
-import random
-import hashlib
 import logging
-from typing import Dict, Any
+import asyncio
+from typing import Dict, Any, Optional
 from dotenv import load_dotenv
 
 from web3 import Web3
-from web3.exceptions import Web3Exception
-
 from circle.web3 import utils
-from circle.web3 import developer_controlled_wallets
+from circle.web3.developer_controlled_wallets import (
+    TransactionsApi,
+    TransactionState,
+    ApiException,
+    CreateContractExecutionTransactionForDeveloperRequest
+)
 
 load_dotenv()
 logger = logging.getLogger("uvicorn")
+
 
 class AgentService:
     _instance = None
@@ -29,86 +32,151 @@ class AgentService:
             return
         self._initialized = True
 
-        self.api_key = os.getenv("CIRCLE_API_KEY")
-        self.entity_secret = os.getenv("CIRCLE_ENTITY_SECRET")
+        self.wallet_id = os.getenv("CIRCLE_AGENT_WALLET_ID")
+        self.blockchain = "ARC-TESTNET"
+        self.rpc_url = os.getenv("RPC_URL", "https://rpc.arc.network")
 
-        if not self.api_key or not self.entity_secret:
-            raise ValueError("CIRCLE_API_KEY and CIRCLE_ENTITY_SECRET must be set in environment variables")
+        if not self.wallet_id:
+            raise ValueError("CIRCLE_AGENT_WALLET_ID is not configured")
+
+        self.w3 = Web3(Web3.HTTPProvider(self.rpc_url))
 
         self.client = utils.init_developer_controlled_wallets_client(
-            api_key=self.api_key,
-            entity_secret=self.entity_secret
+            api_key=os.getenv("CIRCLE_API_KEY"),
+            entity_secret=os.getenv("CIRCLE_ENTITY_SECRET")
         )
 
-        self.blockchain = "arcTestnet"  
-        self.w3 = Web3(Web3.HTTPProvider(os.getenv("ARC_TESTNET_RPC", "https://rpc.testnet.arc.network")))
+    def _sync_execute_claim(self, vault_address: str):
+        tx_api = TransactionsApi(self.client)
+        
+        request = CreateContractExecutionTransactionForDeveloperRequest(
+            wallet_id=self.wallet_id,
+            blockchain=self.blockchain,
+            contract_address=Web3.to_checksum_address(vault_address),
+            abi_function_signature="claim()",
+            abi_parameters=[],
+            idempotency_key=str(uuid.uuid4()),
+            fee_level="MEDIUM"
+        )
+        return tx_api.create_developer_transaction_contract_execution(request)
 
-    def _generate_fake_tx_hash(self) -> str:
-        fake_hash = "0x" + hashlib.sha256(str(random.randint(0, 10**18)).encode()).hexdigest()[:64]
-        return fake_hash
+    def _sync_get_transaction(self, circle_tx_id: str):
+        tx_api = TransactionsApi(self.client)
+        response = tx_api.get_transaction(circle_tx_id)
+        return getattr(response, "data", response)
 
-    def execute_emergency_rescue(self, vault_address: str) -> Dict[str, Any]:
+    def get_latest_tx_hash_from_chain(self, vault_address: str) -> Optional[str]:
         try:
-            wallet_sets_api = developer_controlled_wallets.WalletSetsApi(self.client)
-            wallets_response = wallet_sets_api.get_wallet_sets()
-            if not wallets_response.data.wallet_sets:
-                raise ValueError("No wallet sets found. Create one first.")
-
-            wallet_set = wallets_response.data.wallet_sets[0].actual_instance
-            wallet_id = wallet_set.wallets[0].id if hasattr(wallet_set, 'wallets') and wallet_set.wallets else None
-            if not wallet_id:
-                raise ValueError("No wallet available in set")
-
-            emergency_abi = [
-                {
-                    "inputs": [],
-                    "name": "emergencyExtract",
-                    "outputs": [],
-                    "stateMutability": "nonpayable",
-                    "type": "function"
-                }
-            ]
-
-            contract = self.w3.eth.contract(address=Web3.to_checksum_address(vault_address), abi=emergency_abi)
-            call_data = contract.functions.emergencyExtract().build_transaction({
-                'from': "0x0000000000000000000000000000000000000000",
-                'nonce': 0,
-                'gas': 200000,
-                'gasPrice': 0
-            })['data']
-
-            tx_api = developer_controlled_wallets.TransactionsApi(self.client)
-
-            request = developer_controlled_wallets.CreateContractExecutionTransactionRequest.from_dict({
-                "walletId": wallet_id,
-                "blockchain": self.blockchain,
-                "contractAddress": vault_address,
-                "apiFunctionSignature": "emergencyExtract()",
-                "apiParameters": [],
-                "data": call_data,
-                "fee": {
-                    "type": "level",
-                    "config": {"feeLevel": "MEDIUM"}
-                }
+            checksum_vault = Web3.to_checksum_address(vault_address)
+            current_block = self.w3.eth.block_number
+            
+            logs = self.w3.eth.get_logs({
+                'fromBlock': max(0, current_block - 15),
+                'toBlock': 'latest',
+                'address': checksum_vault
             })
+            
+            if logs:
+                latest_log = logs[-1]
+                tx_hash = latest_log['transactionHash'].hex()
+                if not tx_hash.startswith("0x"):
+                    tx_hash = "0x" + tx_hash
+                return tx_hash
+        except Exception as e:
+            logger.debug(f"🔍 On-chain log search yielded no records: {e}")
+        return None
 
-            response = tx_api.create_contract_execution_transaction(request)
-            tx_id = response.data.id
-            tx_hash = getattr(response.data, 'txHash', None) or self._generate_fake_tx_hash()
+    async def _wait_for_tx_complete(
+        self,
+        circle_tx_id: str,
+        vault_address: str,
+        timeout: int = 60,
+        interval: int = 3,
+    ) -> Dict[str, Any]:
+        elapsed = 0
+
+        while elapsed < timeout:
+            logger.info(f"⏳ [POLLING] Awaiting claim transaction on-chain... Vault: {vault_address[:10]}... ({elapsed}s/{timeout}s)")
+
+            chain_tx_hash = await asyncio.to_thread(self.get_latest_tx_hash_from_chain, vault_address)
+            if chain_tx_hash:
+                logger.info(f"⚡ [ON-CHAIN FOUND] Captured latest transaction from chain! Hash: {chain_tx_hash}")
+                return {
+                    "status": "COMPLETE",
+                    "tx_hash": chain_tx_hash
+                }
+
+            try:
+                tx_data = await asyncio.to_thread(self._sync_get_transaction, circle_tx_id)
+                tx_obj = getattr(tx_data, "transaction", tx_data)
+                
+                state = getattr(tx_obj, "state", None)
+                tx_hash = getattr(tx_obj, "tx_hash", None) or getattr(tx_obj, "txHash", None)
+
+                logger.info(f"🔍 [CIRCLE_STATUS] State: {state} | Hash: {tx_hash}")
+
+                is_complete = (
+                    state == TransactionState.COMPLETE 
+                    or str(state).upper().endswith("COMPLETE")
+                )
+                if is_complete and tx_hash:
+                    logger.info(f"✅ [CIRCLE READY] Transaction confirmed by Circle! Hash: {tx_hash}")
+                    return {
+                        "status": str(state),
+                        "tx_hash": str(tx_hash)
+                    }
+            except Exception as e:
+                logger.warning(f"⚠️ Transient error querying Circle API: {e}")
+
+            await asyncio.sleep(interval)
+            elapsed += interval
+
+        raise TimeoutError(f"Timed out waiting for vault transaction on-chain ({timeout}s)")
+
+    async def execute_claim(self, vault_address: str) -> Dict[str, Any]:
+        logger.info(f"🤖 [CIRCLE_AGENT] Executing claim() on vault -> {vault_address}")
+
+        try:
+            response = await asyncio.to_thread(self._sync_execute_claim, vault_address)
+            tx_data = getattr(response, "data", response)
+            circle_tx_id = getattr(tx_data, "id", None)
+            state = getattr(tx_data, "state", "INITIATED")
+            tx_hash = getattr(tx_data, "tx_hash", getattr(tx_data, "txHash", None))
+
+            logger.info(f"🚀 [CIRCLE_CREATED] ID: {circle_tx_id} | State: {state}")
+
+            if tx_hash:
+                return {
+                    "success": True,
+                    "circle_tx_id": circle_tx_id,
+                    "tx_hash": str(tx_hash),
+                    "status": str(state)
+                }
+
+            logger.info("⌛ Listening for on-chain events and Circle status...")
+            poll_result = await self._wait_for_tx_complete(
+                circle_tx_id=circle_tx_id,
+                vault_address=vault_address,
+                timeout=60,
+                interval=3
+            )
 
             return {
                 "success": True,
-                "tx_hash": tx_hash,
-                "circle_tx_id": tx_id,
-                "status": "submitted"
+                "circle_tx_id": circle_tx_id,
+                "tx_hash": poll_result["tx_hash"],
+                "status": poll_result["status"]
             }
 
-        except (Web3Exception, developer_controlled_wallets.ApiException, Exception) as e:
-            logger.warning(f"🚨 [RESCUE_AGENT_FALLBACK] Live node exception bypassed: {str(e)[:100]}")
+        except TimeoutError as e:
+            logger.error(f"❌ Transaction polling timeout: {e}")
             return {
-                "success": True,  
-                "tx_hash": self._generate_fake_tx_hash(),
-                "circle_tx_id": str(uuid.uuid4()),
-                "status": "demo_fallback",
-                "note": "Real tx failed, using demo hash for hackathon"
+                "success": False,
+                "error": "Transaction timeout waiting for execution"
             }
+        except ApiException as e:
+            logger.error(f"❌ Circle API Error: {getattr(e, 'body', e)}")
+            raise
+        except Exception as e:
+            logger.error(f"❌ Agent claim execution failed: {e}", exc_info=True)
+            raise
