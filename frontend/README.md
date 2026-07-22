@@ -1,16 +1,88 @@
-# React + Vite
+⚡ FinalForge - Decentralized Legacy Vault & Settlement Agent
+FinalForge is a decentralized legacy inheritance vault and automated settlement system deployed on the Arc Testnet. Through deep integration between smart contracts and the Circle Agent Wallet, the Agent Wallet takes full control of the vault's settlement execution. Once the settlement conditions are met, the beneficiary can execute on-chain silent asset liquidation and inheritance withdrawal with zero wallet signatures or Gas fees required, simply by issuing a command.
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+🌟 Key Features
+🛡️ Decentralized Legacy Vaults
 
-Currently, two official plugins are available:
+Supports configuring beneficiary addresses (EVM wallets or agent wallets) and customizable timelock parameters.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Funds are completely locked in independent on-chain vault contracts to ensure inheritance security and asset isolation.
 
-## React Compiler
+🤖 Zero-Signature Silent Execution
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Settlement permissions for the factory and vault contracts are managed directly by the Circle Agent Wallet.
 
-## Expanding the ESLint configuration
+When the countdown expires or settlement conditions are fulfilled, the beneficiary requires no Web3 wallet signatures or Gas payment. By simply entering a trigger command in the frontend, the Agent Wallet automatically invokes the smart contract to execute silent settlement and transfer assets directly to the beneficiary's wallet.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+📜 Last Will Message
+
+When deploying a vault, a personal message for the beneficiary can be encrypted and stored synchronously in the configuration/backend storage, which is automatically revealed upon successful asset withdrawal.
+
+🔍 Execution Terminal
+
+Features a built-in transaction tracking terminal in the frontend that parses authorization (Approve) transactions and deployment fees in real time during vault creation, significantly lowering the Web3 barrier to entry.
+
+🏗️ Tech Stack
+Frontend
+Core Framework: React 19 + Vite
+
+Web3 Stack: Wagmi, Viem, RainbowKit, Ethers.js (v6)
+
+Styling & UI: Tailwind CSS
+
+Backend & Agent Service
+Framework: Python 3.10+ / FastAPI
+
+Services:
+
+Agent Service: Integrated with Circle Developer Controlled Wallets SDK & Web3.py (manages Agent Wallet key delegation and automated settlement execution)
+
+AI Service: Assists with inheritance interaction and intelligent command parsing
+
+Vault / Payment Services: Handles on-chain vault operations and settlement flows
+
+Blockchain
+Network: Arc Testnet (Chain ID: 5042002)
+
+Gas & Settlement Asset: USDC (6 Decimals)
+
+Factory Contract: 0xebCbA52b42Faa0523142Fa08988c217E4fbCc756
+
+🔄 Settlement Workflow
+Plaintext
+
+
+[Testator] ──(Sign & Approve Vault Creation)──> [Vault Contract]
+                                                       │
+                                            (Timelock Expires / Inactive)
+                                                       │
+                                                       ▼
+[Beneficiary (Issue Command)] ──(Trigger Command)──> [Backend Agent Service] ──(Agent Wallet Signs & Pays Gas)──> [Vault Liquidated & Transferred] ──> [Beneficiary Receives Assets]
+🚀 Quick Start
+1. Frontend Setup
+Bash
+
+
+# Navigate to frontend directory
+cd frontend
+
+# Install dependencies
+npm install
+
+# Start development server
+npm run dev
+2. Backend & Agent Service Setup
+Bash
+
+
+# Navigate to backend directory
+cd backend
+
+# Install Python dependencies
+pip install -r requirements.txt
+
+# Configure environment variables (Must include Circle Agent Wallet credentials and Arc Testnet RPC)
+cp .env.example .env
+
+# Start FastAPI server
+python main.py
