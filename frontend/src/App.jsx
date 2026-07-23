@@ -1,6 +1,3 @@
-
-
-
 import React, { useState } from 'react';
 import { ethers } from 'ethers';
 import axios from 'axios';
@@ -92,18 +89,47 @@ export default function App() {
       const daysCount = BigInt(Math.ceil(Number(intervalSeconds) / 86400));
       const totalFee = BigInt(100000) + (BigInt(10000) * daysCount);
 
-      setCurrentStep(1);
-      addLog(`👉 [Step 1/4] Authorizing Factory Contract for deployment fee...`, 'info');
-      addLog(`💡 Explanation: Requesting token approval. Factory contract charges ${(Number(totalFee) / 1e6).toFixed(2)} USDC for vault setup & maintenance.`, 'explain');
+      // 💡 动态预估 Gas 工具函数 (加上 1.5 倍余量)
+      const getSafeGas = async (estimateFn, defaultGas) => {
+        try {
+          const estimated = await estimateFn();
+          return (estimated * 15n) / 10n;
+        } catch (e) {
+          console.warn("⚠️ Gas 估算失败，回退默认值:", defaultGas, e);
+          return BigInt(defaultGas);
+        }
+      };
 
-      const usdcAbi = ["function approve(address spender, uint256 amount) public returns (bool)"];
+      const usdcAbi = [
+        "function approve(address spender, uint256 amount) public returns (bool)",
+        "function allowance(address owner, address spender) public view returns (uint256)"
+      ];
       const usdcContract = new ethers.Contract(USDC_ADDRESS, usdcAbi, signer);
 
-      const approveFactoryTx = await usdcContract.approve(FACTORY_ADDRESS, totalFee, { gasLimit: 80000 });
-      addLog(`⏳ Awaiting block confirmation for Step 1 (Tx: ${approveFactoryTx.hash.slice(0, 10)}...)`, 'info');
-      await waitForTxWithRetry(approveFactoryTx);
-      addLog(`✅ Step 1 complete! Factory service fee approved.`, 'success');
+      // ==================== Step 1: Approve Factory Fee ====================
+      setCurrentStep(1);
+      addLog(`👉 [Step 1/4] Checking and authorizing Factory fee...`, 'info');
+      addLog(`💡 Explanation: Requesting token approval. Factory charges ${(Number(totalFee) / 1e6).toFixed(2)} USDC.`, 'explain');
 
+      const currentFactoryAllowance = await usdcContract.allowance(account, FACTORY_ADDRESS);
+      if (currentFactoryAllowance < totalFee) {
+        if (currentFactoryAllowance > 0n) {
+          addLog(`⚠️ 重置 Factory 授权额度为 0...`, 'warning');
+          const resetGas = await getSafeGas(() => usdcContract.approve.estimateGas(FACTORY_ADDRESS, 0n), 100000);
+          const resetTx = await usdcContract.approve(FACTORY_ADDRESS, 0n, { gasLimit: resetGas });
+          await waitForTxWithRetry(resetTx);
+        }
+
+        const approveFeeGas = await getSafeGas(() => usdcContract.approve.estimateGas(FACTORY_ADDRESS, totalFee), 150000);
+        const approveFactoryTx = await usdcContract.approve(FACTORY_ADDRESS, totalFee, { gasLimit: approveFeeGas });
+        addLog(`⏳ Awaiting block confirmation for Step 1 (Tx: ${approveFactoryTx.hash.slice(0, 10)}...)`, 'info');
+        await waitForTxWithRetry(approveFactoryTx);
+        addLog(`✅ Step 1 complete! Factory service fee approved.`, 'success');
+      } else {
+        addLog(`✅ Step 1 已跳过: 已有 Factory 授权额度足够。`, 'success');
+      }
+
+      // ==================== Step 2: Deploy Vault ====================
       setCurrentStep(2);
       addLog(`👉 [Step 2/4] Deploying custom Vault contract to Arc Testnet...`, 'info');
       addLog(`💡 Explanation: Initiating createVault transaction. Last Will message will be saved in configuration.`, 'explain');
@@ -114,12 +140,22 @@ export default function App() {
       ];
       const factory = new ethers.Contract(FACTORY_ADDRESS, factoryAbi, signer);
 
+      const createVaultGas = await getSafeGas(
+        () => factory.createVault.estimateGas(
+          ethers.getAddress(beneficiary),
+          finalExecutor,
+          BigInt(intervalSeconds),
+          willContent
+        ),
+        500000
+      );
+
       const tx = await factory.createVault(
         ethers.getAddress(beneficiary),
         finalExecutor,
         BigInt(intervalSeconds),
         willContent,
-        { gasLimit: 350000 }
+        { gasLimit: createVaultGas }
       );
 
       addLog(`⏳ Waiting for Step 2 deployment confirmation...`, 'info');
@@ -135,26 +171,39 @@ export default function App() {
       const actualExecutor = event.args.executor;
       addLog(`🎉 Step 2 complete! Vault deployed at: ${vaultAddress}`, 'success');
 
+      // ==================== Step 3: Approve Vault Deposit ====================
       setCurrentStep(3);
       addLog(`👉 [Step 3/4] Authorizing Vault to deposit ${depositAmount} USDC...`, 'info');
       addLog(`💡 Explanation: Approving vault contract to lock USDC tokens from your account.`, 'explain');
 
       const depositAmountUnits = ethers.parseUnits(depositAmount, 6);
-      const approveVaultTx = await usdcContract.approve(vaultAddress, depositAmountUnits, { gasLimit: 80000 });
+
+      const currentVaultAllowance = await usdcContract.allowance(account, vaultAddress);
+      if (currentVaultAllowance > 0n) {
+        addLog(`⚠️ 检测到 Vault 已有授权，正在重置授权额度为 0...`, 'warning');
+        const resetGas = await getSafeGas(() => usdcContract.approve.estimateGas(vaultAddress, 0n), 100000);
+        const resetTx = await usdcContract.approve(vaultAddress, 0n, { gasLimit: resetGas });
+        await waitForTxWithRetry(resetTx);
+      }
+
+      const approveVaultGas = await getSafeGas(() => usdcContract.approve.estimateGas(vaultAddress, depositAmountUnits), 150000);
+      const approveVaultTx = await usdcContract.approve(vaultAddress, depositAmountUnits, { gasLimit: approveVaultGas });
       addLog(`⏳ Awaiting approval confirmation for Step 3...`, 'info');
       await waitForTxWithRetry(approveVaultTx);
       addLog(`✅ Step 3 successful! Vault allowance set.`, 'success');
 
       await new Promise(resolve => setTimeout(resolve, 1500));
 
-      // Step 4: Execute Deposit
+      // ==================== Step 4: Execute Deposit ====================
       setCurrentStep(4);
       addLog(`👉 [Step 4/4] Executing deposit() to lock ${depositAmount} USDC...`, 'info');
       addLog(`💡 Explanation: Funds are locked on-chain, timelock countdown initiated!`, 'explain');
 
       const vaultAbi = ["function deposit(uint256 amount) external"];
       const vault = new ethers.Contract(vaultAddress, vaultAbi, signer);
-      const depositTx = await vault.deposit(depositAmountUnits, { gasLimit: 120000 });
+
+      const depositGas = await getSafeGas(() => vault.deposit.estimateGas(depositAmountUnits), 200000);
+      const depositTx = await vault.deposit(depositAmountUnits, { gasLimit: depositGas });
       await waitForTxWithRetry(depositTx);
 
       await axios.post(`${API_BASE}/create`, {
@@ -188,9 +237,7 @@ export default function App() {
     try {
       const infoRes = await axios.get(`${API_BASE}/info/${vaultAddress.toLowerCase()}`);
       const data = infoRes.data || {};
-      
       let msg = data.last_will_cid || data.will_message || data.message || data.will_id || "";
-      
       if (typeof msg === 'string' && msg.startsWith("0x") && msg.length === 42) {
         msg = "";
       }
@@ -295,8 +342,6 @@ export default function App() {
           
           {/* Header Network Bar with FinalForge Title */}
           <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', padding: '12px 20px', border: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            
-            {/* 🟢 新增：FinalForge 品牌 Header */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <div style={{ backgroundColor: '#2D8A6B', color: '#FFFFFF', padding: '5px 8px', borderRadius: '6px', fontWeight: 'bold', fontSize: '14px' }}>
                 ⚡
@@ -443,7 +488,7 @@ export default function App() {
         </div>
 
         {/* Right Execution Terminal */}
-        <div style={{ flex: '1', backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E2E8F0', padding: '20px', display: 'flex', flexDirection: 'column', boxShadow: '0 1px 3px rgba(0,0,0,0.02)', height: 'calc(100vh - 60px)', sticky: 'top' }}>
+        <div style={{ flex: '1', backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E2E8F0', padding: '20px', display: 'flex', flexDirection: 'column', boxShadow: '0 1px 3px rgba(0,0,0,0.02)', height: 'calc(100vh - 60px)', position: 'sticky', top: '30px' }}>
           
           <div style={{ borderBottom: '1px solid #F1F5F9', paddingBottom: '12px', marginBottom: '16px' }}>
             <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '600', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
