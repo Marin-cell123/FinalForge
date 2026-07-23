@@ -7,8 +7,7 @@ import axios from 'axios';
 
 const FACTORY_ADDRESS = "0xebCbA52b42Faa0523142Fa08988c217E4fbCc756";
 const USDC_ADDRESS = "0x3600000000000000000000000000000000000000";
-const API_BASE = "http://127.0.0.1:8000/api/will";
-
+const API_BASE = "https://31-58-87-130.sslip.io/api/will";
 
 const waitForTxWithRetry = async (tx, maxRetries = 6, delayMs = 6000) => {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
